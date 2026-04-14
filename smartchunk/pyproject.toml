@@ -1,0 +1,158 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "smartchunk"
+version = "0.1.0"
+description = "Document-aware, semantically-intelligent chunking for RAG pipelines"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["rag", "chunking", "nlp", "llm", "embeddings", "retrieval"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: General",
+]
+
+# Core — only tiktoken required; everything else is optional
+dependencies = [
+    "tiktoken>=0.5",
+]
+
+[project.optional-dependencies]
+# ── Document parsers ──────────────────────────────────────────────────────────
+pdf = [
+    "pdfplumber>=0.10",
+    "Pillow>=10.0",
+]
+docx = [
+    "python-docx>=1.1",
+]
+ocr = [
+    "pytesseract>=0.3",
+    "Pillow>=10.0",
+]
+
+# ── Semantic chunking ─────────────────────────────────────────────────────────
+semantic = [
+    "sentence-transformers>=2.7",
+    "numpy>=1.24",
+]
+
+# ── LLM providers (agentic chunking) ─────────────────────────────────────────
+anthropic = [
+    "anthropic>=0.25",
+]
+openai = [
+    "openai>=1.0",
+]
+azure = [
+    "openai>=1.0",
+    "azure-identity>=1.15",       # only needed for Azure AD / Managed Identity auth
+]
+ollama = [
+    "ollama>=0.1",                # optional — provider also works via raw HTTP
+]
+
+# ── Convenience bundles ───────────────────────────────────────────────────────
+# All document parsers
+parsers = [
+    "pdfplumber>=0.10",
+    "python-docx>=1.1",
+    "Pillow>=10.0",
+    "pytesseract>=0.3",
+]
+# All agentic providers
+providers = [
+    "anthropic>=0.25",
+    "openai>=1.0",
+    "azure-identity>=1.15",
+    "ollama>=0.1",
+]
+# Everything
+all = [
+    "pdfplumber>=0.10",
+    "python-docx>=1.1",
+    "Pillow>=10.0",
+    "pytesseract>=0.3",
+    "sentence-transformers>=2.7",
+    "numpy>=1.24",
+    "anthropic>=0.25",
+    "openai>=1.0",
+    "azure-identity>=1.15",
+    "ollama>=0.1",
+]
+# Development
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "pytest-asyncio>=0.23",
+    "black>=24.0",
+    "ruff>=0.4",
+    "mypy>=1.8",
+    "tiktoken>=0.5",
+]
+
+[project.urls]
+Homepage = "https://github.com/yourorg/smartchunk"
+Documentation = "https://smartchunk.readthedocs.io"
+Issues = "https://github.com/yourorg/smartchunk/issues"
+
+# ── Tool configurations ────────────────────────────────────────────────────────
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = [
+    "--tb=short",
+    "-v",
+    "--strict-markers",
+]
+markers = [
+    "slow: marks tests as slow (run with --run-slow)",
+    "requires_gpu: marks tests requiring GPU",
+    "requires_api: marks tests requiring a live API key",
+    "requires_anthropic: marks tests requiring ANTHROPIC_API_KEY",
+    "requires_openai: marks tests requiring OPENAI_API_KEY",
+    "requires_azure: marks tests requiring Azure OpenAI credentials",
+    "requires_ollama: marks tests requiring a running Ollama server",
+    "requires_pdf: marks tests requiring pdfplumber",
+    "requires_docx: marks tests requiring python-docx",
+    "requires_st: marks tests requiring sentence-transformers",
+]
+
+[tool.coverage.run]
+source = ["smartchunk"]
+omit = ["tests/*", "examples/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 80
+
+[tool.black]
+line-length = 100
+target-version = ["py39", "py310", "py311"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501", "B008", "UP007"]
+
+[tool.mypy]
+python_version = "3.9"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
