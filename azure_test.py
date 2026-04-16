@@ -214,8 +214,10 @@ def step6_json_completion(provider) -> bool:
     except json.JSONDecodeError as e:
         fail(f"Response was not valid JSON: {e}")
         info(f"Raw response: {response[:200]!r}")
-        info("Try using a more capable model deployment (gpt-4o recommended)")
-        return False
+        info("gpt-35-turbo often returns malformed JSON; SmartChunk's repair layer will")
+        info("handle common cases, but gpt-4o or gpt-4-turbo give more reliable results.")
+        info("Step 7+ will still work via the JSON repair and fallback mechanism.")
+        return False  # soft fail — pipeline will still function via repair
     except Exception as e:
         fail(f"Error: {e}")
         return False
@@ -314,8 +316,13 @@ def step8_evaluation(provider) -> bool:
             max_chunk_tokens=200,
             min_chunk_tokens=20,
             add_heading_context=True,
+            agentic_fallback_to_semantic=True,   # always on — handles weaker models gracefully
         )
         chunks = ChunkingPipeline(cfg).chunk_text(sample)
+        if not chunks:
+            fail("No chunks produced — provider may not support JSON output reliably")
+            info("gpt-35-turbo has limited JSON reliability; consider gpt-4o or gpt-4-turbo")
+            return False
         report = evaluate_chunks(chunks, sample, cfg, qa_pairs=qa)
 
         score = report.overall_score()

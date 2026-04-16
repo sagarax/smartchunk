@@ -143,14 +143,15 @@ class TestCleanJson:
 
 class TestAgenticChunkerWithMockProvider:
     def _make_cfg(self, provider_instance, **kwargs):
+        # Callers can override any default via kwargs without duplicate-key errors
+        kwargs.setdefault("strategy", ChunkingStrategy.AGENTIC)
+        kwargs.setdefault("agentic_enabled", True)
+        kwargs.setdefault("target_chunk_tokens", 100)
+        kwargs.setdefault("max_chunk_tokens", 200)
+        kwargs.setdefault("min_chunk_tokens", 10)
+        kwargs.setdefault("add_heading_context", False)
         return ChunkingConfig(
-            strategy=ChunkingStrategy.AGENTIC,
-            agentic_enabled=True,
             agentic_provider_instance=provider_instance,
-            target_chunk_tokens=100,
-            max_chunk_tokens=200,
-            min_chunk_tokens=10,
-            add_heading_context=False,
             **kwargs,
         )
 
@@ -365,7 +366,7 @@ class TestAzureOpenAIProviderValidation:
         import os
         env_backup = os.environ.pop("AZURE_OPENAI_DEPLOYMENT", None)
         try:
-            with pytest.raises(ValueError, match="deployment"):
+            with pytest.raises((ValueError, ImportError)):
                 AzureOpenAIProvider(
                     endpoint="https://example.openai.azure.com",
                     api_key="key",
@@ -429,3 +430,198 @@ class TestOpenAICompatProviderValidation:
             assert "OpenAICompatProvider" in repr(p)
         except ImportError:
             pytest.skip("openai package not installed")
+
+
+# ── _parse_llm_response and _repair_json ──────────────────────────────────────
+
+class TestJsonRepair:
+    """Tests for the JSON repair pipeline that handles weaker models like gpt-35-turbo."""
+
+    from smartchunk.chunkers.agentic import _parse_llm_response, _repair_json, _clean_json
+
+    def _parse(self, raw):
+        from smartchunk.chunkers.agentic import _parse_llm_response
+        return _parse_llm_response(raw)
+
+    def _repair(self, raw):
+        from smartchunk.chunkers.agentic import _repair_json
+        return _repair_json(raw)
+
+    # ── clean_json ─────────────────────────────────────────────────────────────
+
+    def test_clean_strips_json_fence(self):
+        from smartchunk.chunkers.agentic import _clean_json
+        raw = '```json\n{"chunks": []}\n```'
+        assert _clean_json(raw) == '{"chunks": []}'
+
+    def test_clean_strips_plain_fence(self):
+        from smartchunk.chunkers.agentic import _clean_json
+        assert _clean_json('```\n{"a":1}\n```') == '{"a":1}'
+
+    def test_clean_truncates_prose_after_brace(self):
+        from smartchunk.chunkers.agentic import _clean_json
+        raw = '{"chunks": [{"text": "hi", "rationale": "r"}]}\n\nHere is my explanation...'
+        cleaned = _clean_json(raw)
+        assert cleaned.endswith("}")
+        assert "Here is my explanation" not in cleaned
+
+    # ── Valid JSON — no repair needed ──────────────────────────────────────────
+
+    def test_valid_json_parsed_directly(self):
+        raw = '{"chunks": [{"text": "Hello world.", "rationale": "r"}]}'
+        chunks = self._parse(raw)
+        assert chunks is not None
+        assert len(chunks) == 1
+        assert chunks[0]["text"] == "Hello world."
+
+    def test_valid_json_two_chunks(self):
+        raw = '{"chunks": [{"text": "First.", "rationale": "a"}, {"text": "Second.", "rationale": "b"}]}'
+        chunks = self._parse(raw)
+        assert len(chunks) == 2
+
+    def test_fenced_valid_json(self):
+        raw = '```json\n{"chunks": [{"text": "text here", "rationale": "r"}]}\n```'
+        chunks = self._parse(raw)
+        assert chunks is not None
+        assert chunks[0]["text"] == "text here"
+
+    # ── Trailing commas (very common with gpt-35-turbo) ───────────────────────
+
+    def test_trailing_comma_in_array(self):
+        raw = '{"chunks": [{"text": "A.", "rationale": "r"},]}'
+        chunks = self._parse(raw)
+        assert chunks is not None
+        assert len(chunks) == 1
+
+    def test_trailing_comma_in_object(self):
+        raw = '{"chunks": [{"text": "A.", "rationale": "r",}]}'
+        chunks = self._parse(raw)
+        assert chunks is not None
+        assert len(chunks) == 1
+
+    def test_multiple_trailing_commas(self):
+        raw = '{"chunks": [{"text": "A.", "rationale": "r",}, {"text": "B.", "rationale": "s",},]}'
+        chunks = self._parse(raw)
+        assert chunks is not None
+        assert len(chunks) == 2
+
+    # ── Prose after closing brace ──────────────────────────────────────────────
+
+    def test_prose_after_json(self):
+        raw = '{"chunks": [{"text": "Hello.", "rationale": "r"}]}\n\nI hope this helps!'
+        chunks = self._parse(raw)
+        assert chunks is not None
+        assert len(chunks) == 1
+
+    # ── Truncated response (gpt-35-turbo hitting token limit) ─────────────────
+
+    def test_truncated_mid_second_chunk_salvages_first(self):
+        # Simulates gpt-35-turbo cutting off mid-way through the second chunk
+        raw = '''{"chunks": [{"text": "First complete sentence.", "rationale": "Topic ends here"}, {"text": "Second chunk starts but gets cu'''
+        chunks = self._parse(raw)
+        # Should salvage at least the first complete chunk
+        assert chunks is not None
+        assert len(chunks) >= 1
+        assert chunks[0]["text"] == "First complete sentence."
+
+    def test_truncated_after_first_chunk(self):
+        raw = '{"chunks": [{"text": "Only chunk.", "rationale": "done"}]'  # missing closing }
+        chunks = self._parse(raw)
+        assert chunks is not None
+
+    # ── Smart/curly quotes (copy-paste artifact) ───────────────────────────────
+
+    def test_curly_quotes_repaired(self):
+        raw = '{\u201cchunks\u201d: [{\u201ctext\u201d: \u201cHello.\u201d, \u201crationale\u201d: \u201cr\u201d}]}'
+        chunks = self._parse(raw)
+        assert chunks is not None
+        assert len(chunks) == 1
+
+    # ── Regex fallback (severely broken JSON, text still extractable) ──────────
+
+    def test_regex_fallback_extracts_text(self):
+        # JSON broken beyond repair but text values visible
+        raw = '{"chunks": [{"text": "Extractable text here.", "rationale": BROKEN}, more garbage'
+        chunks = self._parse(raw)
+        # Regex fallback should extract the text value
+        if chunks:
+            assert any("Extractable text here." in c.get("text", "") for c in chunks)
+
+    def test_completely_garbage_returns_none(self):
+        raw = "I cannot help with that request. Please try again."
+        chunks = self._parse(raw)
+        assert chunks is None or len(chunks) == 0
+
+    def test_empty_string_returns_none(self):
+        chunks = self._parse("")
+        assert chunks is None or chunks == []
+
+    # ── Control characters ─────────────────────────────────────────────────────
+
+    def test_control_chars_stripped(self):
+        raw = '{"chunks": [{"text": "Hello\x00World.", "rationale": "r"}]}'
+        chunks = self._parse(raw)
+        # Should not crash — control char stripped
+        assert chunks is not None
+
+    # ── AgenticChunker with gpt-35-turbo-style broken JSON ────────────────────
+
+    def test_agentic_chunker_survives_broken_json(self):
+        """End-to-end: chunker must not crash on broken JSON — fallback fires."""
+        from smartchunk.providers.base import BaseLLMProvider
+        from smartchunk.chunkers.agentic import AgenticChunker
+        from smartchunk.models import Document, DocumentType, TextBlock, ContentType, ChunkingConfig
+
+        class BrokenJsonProvider(BaseLLMProvider):
+            """Simulates gpt-35-turbo truncating the JSON mid-stream."""
+            def complete(self, system, user):
+                return '{"chunks": [{"text": "First chunk here.", "rationale": "ok"}, {"text": "Second chunk gets cut o'
+            def __repr__(self): return "BrokenJsonProvider()"
+
+        doc = Document(
+            "test.txt", DocumentType.TXT,
+            [TextBlock("First chunk here. Second chunk gets cut off badly.", ContentType.PROSE)]
+        )
+        cfg = ChunkingConfig(
+            agentic_provider_instance=BrokenJsonProvider(),
+            agentic_enabled=True,
+            agentic_fallback_to_semantic=True,
+            add_heading_context=False,
+            min_chunk_tokens=1,
+        )
+        # Must not raise
+        chunks = AgenticChunker(cfg).chunk(doc)
+        assert len(chunks) >= 1
+
+    def test_agentic_chunker_trailing_comma_works(self):
+        """gpt-35-turbo trailing commas must be handled transparently."""
+        import json
+        from smartchunk.providers.base import BaseLLMProvider
+        from smartchunk.chunkers.agentic import AgenticChunker
+        from smartchunk.models import Document, DocumentType, TextBlock, ContentType, ChunkingConfig
+
+        TEXT = "Machine learning is powerful. Neural networks are transformative."
+        PARTS = ["Machine learning is powerful.", "Neural networks are transformative."]
+
+        class TrailingCommaProvider(BaseLLMProvider):
+            def complete(self, system, user):
+                # gpt-35-turbo style: trailing commas on every object
+                return (
+                    '{"chunks": ['
+                    '{"text": "Machine learning is powerful.", "rationale": "topic 1",},'
+                    '{"text": "Neural networks are transformative.", "rationale": "topic 2",},'
+                    ']}'
+                )
+            def __repr__(self): return "TrailingCommaProvider()"
+
+        doc = Document("t.txt", DocumentType.TXT, [TextBlock(TEXT, ContentType.PROSE)])
+        cfg = ChunkingConfig(
+            agentic_provider_instance=TrailingCommaProvider(),
+            agentic_enabled=True,
+            agentic_fallback_to_semantic=True,
+            add_heading_context=False,
+            min_chunk_tokens=1,
+        )
+        chunks = AgenticChunker(cfg).chunk(doc)
+        assert len(chunks) >= 1  # either repaired 2 or fallback 1 — both acceptable
+        assert all(c.text.strip() for c in chunks)

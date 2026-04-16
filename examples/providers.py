@@ -127,8 +127,8 @@ def example_azure_api_key():
         strategy=ChunkingStrategy.AGENTIC,
         agentic_provider="azure_openai",
         agentic_provider_kwargs={
-            "deployment": os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-35-turbo-SemKer"),
-            "endpoint":   os.environ.get("AZURE_OPENAI_ENDPOINT",   "https://aoisemkernel.openai.azure.com/"),
+            "deployment": os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-prod"),
+            "endpoint":   os.environ.get("AZURE_OPENAI_ENDPOINT",   "https://myco.openai.azure.com"),
             "api_key":    os.environ.get("AZURE_OPENAI_API_KEY"),
             "api_version": "2024-02-01",
         },
@@ -143,8 +143,8 @@ def example_azure_managed_identity():
     Requires: pip install azure-identity
     """
     provider = AzureOpenAIProvider(
-        deployment=os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-35-turbo-SemKer"),
-        endpoint=os.environ.get("AZURE_OPENAI_ENDPOINT",   "https://aoisemkernel.openai.azure.com/"),
+        deployment=os.environ.get("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-prod"),
+        endpoint=os.environ.get("AZURE_OPENAI_ENDPOINT",   "https://myco.openai.azure.com"),
         use_azure_ad=True,    # uses DefaultAzureCredential (works in AKS, App Service, etc.)
         api_version="2024-02-01",
     )

@@ -287,3 +287,47 @@ def make_chunk_fn():
         )
         return Chunk(chunk_id=f"fixture_{idx}", text=text, metadata=meta)
     return _make
+
+
+# ── Azure credential fixtures ──────────────────────────────────────────────────
+
+import os
+
+@pytest.fixture(scope="session")
+def azure_credentials():
+    """
+    Session-scoped fixture that provides Azure OpenAI credentials.
+    Skips the test automatically if any required env var is missing.
+    """
+    required = {
+        "endpoint":   "AZURE_OPENAI_ENDPOINT",
+        "deployment": "AZURE_OPENAI_DEPLOYMENT",
+        "api_key":    "AZURE_OPENAI_API_KEY",
+    }
+    missing = [env for env in required.values() if not os.environ.get(env)]
+    if missing:
+        pytest.skip(
+            f"Azure OpenAI credentials not set: {missing}. "
+            "Set the env vars or run azure_test.py first."
+        )
+    return {
+        "endpoint":    os.environ["AZURE_OPENAI_ENDPOINT"],
+        "deployment":  os.environ["AZURE_OPENAI_DEPLOYMENT"],
+        "api_key":     os.environ["AZURE_OPENAI_API_KEY"],
+        "api_version": os.environ.get("AZURE_OPENAI_API_VERSION", "2024-02-01"),
+    }
+
+
+@pytest.fixture(scope="session")
+def azure_provider(azure_credentials):
+    """Pre-built AzureOpenAIProvider for reuse across tests in the session."""
+    from smartchunk import AzureOpenAIProvider
+    return AzureOpenAIProvider(
+        deployment=azure_credentials["deployment"],
+        endpoint=azure_credentials["endpoint"],
+        api_key=azure_credentials["api_key"],
+        api_version=azure_credentials["api_version"],
+        max_tokens=1024,
+        temperature=0.0,
+        timeout=60.0,
+    )

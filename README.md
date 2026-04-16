@@ -10,7 +10,7 @@ SmartChunk produces high-quality text chunks from PDF and DOCX documents — or 
 
 Most chunking libraries split by character count or fixed token windows. This produces chunks that:
 - Break mid-sentence or mid-paragraph
-- Ignore heading hierarchy and document structure  
+- Ignore heading hierarchy and document structure
 - Mix unrelated topics in the same chunk
 - Lose context about where in the document a passage comes from
 
@@ -25,9 +25,10 @@ SmartChunk treats chunking as a **document-understanding problem**, not a string
 | **Document-aware parsing** | Extracts heading hierarchy, tables, code blocks, lists, and font metadata from PDFs and DOCX files |
 | **Structural chunking** | Respects H1–H6 heading sections; never splits tables or code blocks |
 | **Semantic chunking** | Uses sentence embeddings (sentence-transformers) to detect topic-shift boundaries |
-| **Agentic chunking** | Delegates boundary decisions to Claude for maximum quality on ambiguous passages |
+| **Agentic chunking** | Delegates boundary decisions to an LLM for maximum quality on ambiguous passages |
+| **Multi-provider support** | Anthropic Claude, OpenAI, Azure OpenAI, Ollama (local Llama/Mistral), or any OpenAI-compatible server |
 | **Hybrid cascade** | Structural → Semantic → Agentic in a cost-efficient pipeline |
-| **Rich metadata** | Every chunk carries section path, page numbers, bounding boxes, similarity scores, and rationale |
+| **Rich metadata** | Every chunk carries section path, page numbers, bounding boxes, similarity scores, and LLM rationale |
 | **Overlap support** | Configurable token overlap between adjacent chunks for better retrieval recall |
 | **Evaluation framework** | Measures coverage, boundary quality, size distribution, context richness, and simulated retrieval |
 | **Graceful degradation** | Works without ML models (structural-only), without API keys (no agentic), without GPU |
@@ -59,7 +60,7 @@ SmartChunk treats chunking as a **document-understanding problem**, not a string
        ┌──────▼──────┐    ┌───────▼──────┐   ┌────────▼──────┐
        │ Structural  │    │   Semantic   │   │   Agentic     │
        │  Chunker    │    │   Chunker    │   │   Chunker     │
-       │ (headings)  │    │ (embeddings) │   │   (Claude)    │
+       │ (headings)  │    │ (embeddings) │   │  (any LLM)   │
        └──────┬──────┘    └───────┬──────┘   └────────┬──────┘
               └────────────────────┼────────────────────┘
                                    │
@@ -77,38 +78,33 @@ SmartChunk treats chunking as a **document-understanding problem**, not a string
 ### Hybrid Cascade (Recommended)
 
 1. **Stage 1 — Structural**: Split document at heading boundaries. Atomic blocks (tables, code) are never split. Produces section-aligned chunks with full context.
-
-2. **Stage 2 — Semantic**: Chunks that exceed the token target are re-split using embedding cosine similarity. A rolling window of sentences is embedded; splits are made where similarity drops below the configured threshold.
-
-3. **Stage 3 — Agentic**: Chunks flagged as "ambiguous" (still too large, mixed content types, or low similarity to neighbours) are sent to Claude, which returns semantically optimal boundaries with a rationale for each split.
+2. **Stage 2 — Semantic**: Chunks that exceed the token target are re-split using embedding cosine similarity. A rolling window of sentences is embedded; splits happen where similarity drops below the threshold.
+3. **Stage 3 — Agentic**: Chunks flagged as "ambiguous" are sent to an LLM, which returns semantically optimal boundaries with a rationale for each split.
 
 ---
 
 ## Installation
 
 ```bash
-# Minimal (structural chunking of text/markdown only)
+# Minimal — structural chunking of text/markdown, no ML models needed
 pip install smartchunk
 
-# PDF support
-pip install "smartchunk[pdf]"
+# With document parser support
+pip install "smartchunk[pdf]"          # PDF parsing (pdfplumber)
+pip install "smartchunk[docx]"         # DOCX parsing (python-docx)
+pip install "smartchunk[ocr]"          # OCR fallback for scanned PDFs
 
-# DOCX support
-pip install "smartchunk[docx]"
+# With semantic chunking
+pip install "smartchunk[semantic]"     # sentence-transformers + numpy
 
-# Semantic chunking
-pip install "smartchunk[semantic]"
-
-# Agentic chunking
-pip install "smartchunk[agentic]"
+# With LLM provider support (pick one or more)
+pip install "smartchunk[anthropic]"    # Claude via Anthropic API
+pip install "smartchunk[openai]"       # GPT-4o via OpenAI API
+pip install "smartchunk[azure]"        # GPT-4o via Azure OpenAI (+ azure-identity)
+pip install "smartchunk[ollama]"       # Local models via Ollama
 
 # Everything
 pip install "smartchunk[all]"
-```
-
-For agentic chunking, set your API key:
-```bash
-export ANTHROPIC_API_KEY=sk-ant-...
 ```
 
 ---
@@ -118,7 +114,7 @@ export ANTHROPIC_API_KEY=sk-ant-...
 ```python
 from smartchunk import ChunkingPipeline, ChunkingConfig, ChunkingStrategy
 
-# ── Zero-config (uses sensible defaults) ──────────────────────────────────────
+# Zero-config — sensible defaults (Hybrid strategy, Anthropic provider)
 pipeline = ChunkingPipeline()
 chunks = pipeline.chunk_file("my_document.pdf")
 
@@ -130,9 +126,126 @@ for chunk in chunks:
 
 ---
 
-## Usage
+## LLM Providers
 
-### Chunking strategies
+SmartChunk supports multiple LLM backends for the agentic chunking stage. Select one via `agentic_provider` in `ChunkingConfig`, or pass a pre-built provider instance for full control.
+
+### Anthropic (Claude) — Default
+
+```python
+cfg = ChunkingConfig(
+    strategy=ChunkingStrategy.AGENTIC,
+    agentic_provider="anthropic",               # default, can be omitted
+    agentic_model="claude-sonnet-4-20250514",
+    target_chunk_tokens=256,
+)
+```
+
+Set your key: `export ANTHROPIC_API_KEY=sk-ant-...`
+
+### OpenAI
+
+```python
+cfg = ChunkingConfig(
+    strategy=ChunkingStrategy.AGENTIC,
+    agentic_provider="openai",
+    agentic_provider_kwargs={"model": "gpt-4o"},
+    target_chunk_tokens=256,
+)
+```
+
+Set your key: `export OPENAI_API_KEY=sk-...`
+
+### Azure OpenAI
+
+```python
+cfg = ChunkingConfig(
+    strategy=ChunkingStrategy.AGENTIC,
+    agentic_provider="azure_openai",
+    agentic_provider_kwargs={
+        "deployment":   "gpt-4o-prod",                        # your deployment name
+        "endpoint":     "https://mycompany.openai.azure.com", # your resource endpoint
+        "api_version":  "2024-02-01",
+        # api_key reads from AZURE_OPENAI_API_KEY env var if omitted
+    },
+    target_chunk_tokens=256,
+)
+```
+
+Or with Azure AD / Managed Identity (no API key needed):
+
+```python
+from smartchunk import AzureOpenAIProvider, ChunkingConfig
+
+provider = AzureOpenAIProvider(
+    deployment="gpt-4o-prod",
+    endpoint="https://mycompany.openai.azure.com",
+    use_azure_ad=True,      # requires: pip install azure-identity
+    api_version="2024-02-01",
+)
+cfg = ChunkingConfig(
+    agentic_provider_instance=provider,
+    target_chunk_tokens=256,
+)
+```
+
+Required env vars for Azure:
+
+| Variable | Description |
+|----------|-------------|
+| `AZURE_OPENAI_API_KEY` | Your Azure OpenAI resource key |
+| `AZURE_OPENAI_ENDPOINT` | Resource URL, e.g. `https://myco.openai.azure.com` |
+| `AZURE_OPENAI_DEPLOYMENT` | Deployment name (e.g. `gpt-4o-prod`) |
+| `AZURE_OPENAI_API_VERSION` | API version (default: `2024-02-01`) |
+
+### Ollama (Local Llama / Mistral / Gemma)
+
+```python
+cfg = ChunkingConfig(
+    strategy=ChunkingStrategy.AGENTIC,
+    agentic_provider="ollama",
+    agentic_provider_kwargs={
+        "model": "llama3.1",
+        # host defaults to http://localhost:11434
+    },
+    agentic_fallback_to_semantic=True,  # if Ollama isn't running
+    target_chunk_tokens=256,
+)
+```
+
+Before use: `ollama pull llama3.1 && ollama serve`
+
+### OpenAI-Compatible Servers (vLLM, LM Studio, Together AI, …)
+
+```python
+from smartchunk import OpenAICompatProvider, ChunkingConfig
+
+provider = OpenAICompatProvider(
+    model="meta-llama/Llama-3.1-8B-Instruct",
+    base_url="http://localhost:8000/v1",   # your server
+    api_key="vllm",                         # any string for local servers
+)
+cfg = ChunkingConfig(agentic_provider_instance=provider)
+```
+
+### Custom Provider
+
+Implement `BaseLLMProvider` to connect any backend:
+
+```python
+from smartchunk.providers import BaseLLMProvider
+
+class MyGatewayProvider(BaseLLMProvider):
+    def complete(self, system: str, user: str) -> str:
+        # call your internal LLM gateway here
+        return my_gateway.call(system=system, user=user)
+
+cfg = ChunkingConfig(agentic_provider_instance=MyGatewayProvider())
+```
+
+---
+
+## Chunking Strategies
 
 ```python
 from smartchunk import ChunkingPipeline, ChunkingConfig, ChunkingStrategy
@@ -147,102 +260,97 @@ cfg = ChunkingConfig(
     preserve_code_blocks=True,
     add_heading_context=True,   # prepends "[Section: Ch1 > 1.1]" to each chunk
 )
-pipeline = ChunkingPipeline(cfg)
-chunks = pipeline.chunk_file("report.pdf")
+chunks = ChunkingPipeline(cfg).chunk_file("report.pdf")
 
 
 # ── 2. Semantic — topic-aware boundaries via embeddings ───────────────────────
 cfg = ChunkingConfig(
     strategy=ChunkingStrategy.SEMANTIC,
     semantic_model="sentence-transformers/all-MiniLM-L6-v2",
-    semantic_similarity_threshold=0.75,   # lower = more splits
-    semantic_window_size=3,               # sentences per comparison window
+    semantic_similarity_threshold=0.75,
+    semantic_window_size=3,
     target_chunk_tokens=300,
 )
-pipeline = ChunkingPipeline(cfg)
-chunks = pipeline.chunk_file("research_paper.pdf")
+chunks = ChunkingPipeline(cfg).chunk_file("research_paper.pdf")
 
 
 # ── 3. Agentic — LLM decides boundaries ──────────────────────────────────────
 cfg = ChunkingConfig(
     strategy=ChunkingStrategy.AGENTIC,
-    agentic_model="claude-sonnet-4-20250514",
+    agentic_provider="azure_openai",
+    agentic_provider_kwargs={
+        "deployment": "gpt-4o-prod",
+        "endpoint": "https://myco.openai.azure.com",
+    },
     target_chunk_tokens=256,
-    agentic_fallback_to_semantic=True,    # graceful degradation if API unavailable
+    agentic_fallback_to_semantic=True,
 )
-pipeline = ChunkingPipeline(cfg)
-chunks = pipeline.chunk_file("contract.docx")
+chunks = ChunkingPipeline(cfg).chunk_file("contract.docx")
 
-# Inspect the LLM's reasoning
 for chunk in chunks:
     if chunk.metadata.agentic_rationale:
-        print(f"Split rationale: {chunk.metadata.agentic_rationale}")
+        print(f"LLM rationale: {chunk.metadata.agentic_rationale}")
+    print(f"Provider: {chunk.metadata.extra.get('llm_provider')}")
 
 
 # ── 4. Hybrid — production recommended ───────────────────────────────────────
 cfg = ChunkingConfig(
     strategy=ChunkingStrategy.HYBRID,
-    # Stage 1 — structural
     respect_headings=True,
     max_heading_level=3,
     preserve_tables=True,
     preserve_code_blocks=True,
-    # Stage 2 — semantic re-splitting of oversized chunks
     semantic_similarity_threshold=0.75,
-    # Stage 3 — agentic for ambiguous cases only (minimises API calls)
     agentic_enabled=True,
-    hybrid_agentic_for_ambiguous=True,
-    # Output
+    agentic_provider="azure_openai",         # or "anthropic", "openai", "ollama"
+    agentic_provider_kwargs={
+        "deployment": "gpt-4o-prod",
+        "endpoint": "https://myco.openai.azure.com",
+    },
+    hybrid_agentic_for_ambiguous=True,       # LLM only on ambiguous chunks
     target_chunk_tokens=512,
     max_chunk_tokens=1024,
     min_chunk_tokens=64,
-    overlap_tokens=64,          # token overlap between adjacent chunks
+    overlap_tokens=64,
     add_heading_context=True,
     deduplicate=True,
 )
-pipeline = ChunkingPipeline(cfg)
-chunks = pipeline.chunk_file("technical_manual.pdf")
+chunks = ChunkingPipeline(cfg).chunk_file("technical_manual.pdf")
 ```
 
-### Chunking plain text
+---
 
-```python
-# Chunk a string directly (no file I/O)
-chunks = pipeline.chunk_text(
-    my_text,
-    source_name="api_response",
-    doc_type=DocumentType.MARKDOWN,
-)
-```
+## Chunk Metadata
 
-### Chunk metadata
-
-Every `Chunk` carries rich provenance:
+Every `Chunk` carries full provenance:
 
 ```python
 chunk = chunks[0]
 
-chunk.chunk_id                          # stable hash-based ID
-chunk.text                              # chunk text (with optional heading context)
-chunk.metadata.source_path             # original file path
-chunk.metadata.doc_type                # PDF, DOCX, TXT, MARKDOWN ...
-chunk.metadata.chunk_index             # 0-based position
-chunk.metadata.total_chunks            # total chunks from this document
-chunk.metadata.strategy_used           # STRUCTURAL / SEMANTIC / AGENTIC / HYBRID
-chunk.metadata.content_types           # [PROSE, TABLE, CODE, ...]
-chunk.metadata.section_path            # ["Chapter 1", "1.2 Background"]
-chunk.metadata.page_numbers            # [3, 4]
-chunk.metadata.heading_context         # "Chapter 1 > 1.2 Background"
-chunk.metadata.token_estimate          # token count
-chunk.metadata.char_count              # character count
-chunk.metadata.semantic_similarity_to_prev   # float 0–1 or None
-chunk.metadata.semantic_similarity_to_next   # float 0–1 or None
-chunk.metadata.overlap_with_prev       # overlapping tokens with previous chunk
-chunk.metadata.is_continuation         # True if split from a larger logical unit
-chunk.metadata.agentic_rationale       # LLM's explanation for this boundary
+chunk.chunk_id                               # stable hash-based ID
+chunk.text                                   # chunk text (with optional section prefix)
+chunk.metadata.source_path                  # original file path
+chunk.metadata.doc_type                     # PDF, DOCX, TXT, MARKDOWN …
+chunk.metadata.chunk_index                  # 0-based position in the document
+chunk.metadata.total_chunks                 # total chunks produced
+chunk.metadata.strategy_used               # STRUCTURAL / SEMANTIC / AGENTIC / HYBRID
+chunk.metadata.content_types               # [PROSE, TABLE, CODE, …]
+chunk.metadata.section_path                # ["Chapter 1", "1.2 Background"]
+chunk.metadata.page_numbers                # [3, 4]
+chunk.metadata.heading_context             # "Chapter 1 > 1.2 Background"
+chunk.metadata.token_estimate              # token count
+chunk.metadata.char_count                  # character count
+chunk.metadata.semantic_similarity_to_prev # float 0–1 or None
+chunk.metadata.semantic_similarity_to_next # float 0–1 or None
+chunk.metadata.overlap_with_prev           # overlapping tokens with previous chunk
+chunk.metadata.is_continuation             # True if split from a larger logical unit
+chunk.metadata.agentic_rationale           # LLM's explanation for this boundary
+chunk.metadata.extra["llm_provider"]       # which provider produced this chunk
 ```
 
-### Integration with vector databases
+---
+
+## Integration with Vector Databases
 
 ```python
 # Qdrant
@@ -251,17 +359,16 @@ from qdrant_client.models import PointStruct
 import uuid
 
 client = QdrantClient("localhost", port=6333)
-
 points = [
     PointStruct(
         id=str(uuid.uuid4()),
-        vector=embed(chunk.text),           # your embedding function
+        vector=embed(chunk.text),
         payload={
-            "text": chunk.text,
-            "source": chunk.metadata.source_path,
+            "text":    chunk.text,
+            "source":  chunk.metadata.source_path,
             "section": chunk.metadata.section_path,
-            "page": chunk.metadata.page_numbers,
-            "tokens": chunk.metadata.token_estimate,
+            "page":    chunk.metadata.page_numbers,
+            "tokens":  chunk.metadata.token_estimate,
         }
     )
     for chunk in chunks
@@ -271,13 +378,12 @@ client.upsert(collection_name="documents", points=points)
 
 # LlamaIndex
 from llama_index.core.schema import TextNode
-
 nodes = [
     TextNode(
         text=chunk.text,
         id_=chunk.chunk_id,
         metadata={
-            "source": chunk.metadata.source_path,
+            "source":       chunk.metadata.source_path,
             "section_path": " > ".join(chunk.metadata.section_path),
             "page_numbers": chunk.metadata.page_numbers,
         }
@@ -288,14 +394,13 @@ nodes = [
 
 # LangChain
 from langchain_core.documents import Document as LCDocument
-
 lc_docs = [
     LCDocument(
         page_content=chunk.text,
         metadata={
-            "source": chunk.metadata.source_path,
+            "source":   chunk.metadata.source_path,
             "chunk_id": chunk.chunk_id,
-            "section": chunk.metadata.heading_context,
+            "section":  chunk.metadata.heading_context,
         }
     )
     for chunk in chunks
@@ -306,15 +411,12 @@ lc_docs = [
 
 ## Evaluation
 
-SmartChunk ships a built-in evaluation framework that measures five dimensions of chunk quality:
-
 ```python
 from smartchunk.evaluation import evaluate_chunks
 
-# Optional: provide question-answer pairs for retrieval simulation
 qa_pairs = [
-    ("What is the refund policy?", "refunds within 30 days"),
-    ("What payment methods are accepted?", "Visa, Mastercard, PayPal"),
+    ("What is the refund policy?",          "refunds within 30 days"),
+    ("What payment methods are accepted?",  "Visa, Mastercard, PayPal"),
 ]
 
 report = evaluate_chunks(
@@ -325,67 +427,26 @@ report = evaluate_chunks(
 )
 
 print(report.summary())
-```
-
-Output:
-```
-============================================================
-SmartChunk Quality Report  (12 chunks)
-============================================================
-
-Overall Score:      87.4 / 100
-
-Coverage
-  Source coverage:  94%
-  Uncovered chars:  142
-  Duplicate ratio:  8%
-
-Boundary Quality
-  Sentence-aligned: 83%
-  Mid-sentence:     2
-  Mid-word:         0
-
-Size Distribution
-  Mean tokens:      248
-  Median tokens:    231
-  Std tokens:       89
-  Min/Max tokens:   64 / 412
-  In target range:  92%
-  Under minimum:    0%
-  Over maximum:     8%
-
-Context Richness
-  Has section path: 100%
-  Has heading ctx:  100%
-  Mean section depth: 2.1
-
-Retrieval  (2 questions)
-  Hit@1:  100%
-  Hit@3:  100%
-  Hit@5:  100%
-  MRR:    1.000
-============================================================
+# Overall Score:      87.4 / 100
+# Coverage:           94%
+# Sentence-aligned:   83%
+# In target range:    92%
+# Hit@3:              100%
 ```
 
 ### Comparing strategies
 
 ```python
-from smartchunk import ChunkingPipeline, ChunkingConfig, ChunkingStrategy
-from smartchunk.evaluation import evaluate_chunks
-
 strategies = [ChunkingStrategy.STRUCTURAL, ChunkingStrategy.SEMANTIC, ChunkingStrategy.HYBRID]
 results = {}
 
 for strategy in strategies:
     cfg = ChunkingConfig(strategy=strategy, agentic_enabled=False, target_chunk_tokens=256)
-    pipeline = ChunkingPipeline(cfg)
-    chunks = pipeline.chunk_text(source_text)
-    report = evaluate_chunks(chunks, source_text, cfg, qa_pairs=qa_pairs)
-    results[strategy] = report
+    chunks = ChunkingPipeline(cfg).chunk_text(source_text)
+    results[strategy] = evaluate_chunks(chunks, source_text, cfg, qa_pairs=qa_pairs)
 
-# Pick the best
 best = max(results, key=lambda s: results[s].overall_score())
-print(f"Best strategy: {best.value} (score={results[best].overall_score():.1f})")
+print(f"Best: {best.value} — score={results[best].overall_score():.1f}")
 ```
 
 ---
@@ -401,7 +462,7 @@ ChunkingConfig(
     target_chunk_tokens=512,                 # Aim for this size
     max_chunk_tokens=1024,                   # Hard ceiling (atomic blocks may exceed)
     min_chunk_tokens=64,                     # Merge chunks smaller than this
-    overlap_tokens=64,                       # Overlap between adjacent chunks
+    overlap_tokens=64,                       # Context overlap between adjacent chunks
 
     # ── Structural stage ──────────────────────────────────────────────────
     respect_headings=True,                   # Split at heading boundaries
@@ -414,11 +475,21 @@ ChunkingConfig(
     semantic_similarity_threshold=0.75,      # Split below this cosine sim
     semantic_window_size=3,                  # Sentences per sliding window
 
-    # ── Agentic stage ─────────────────────────────────────────────────────
+    # ── Agentic stage — provider ──────────────────────────────────────────
+    # Option A: choose by name
+    agentic_provider="anthropic",            # "anthropic" | "openai" | "azure_openai"
+                                             # | "ollama" | "openai_compat" | class path
+    agentic_provider_kwargs={},              # constructor kwargs for the chosen provider
+
+    # Option B: pass a pre-built instance (takes priority over Option A)
+    agentic_provider_instance=None,          # any BaseLLMProvider subclass
+
+    # Legacy convenience fields (used as defaults for agentic_provider="anthropic")
     agentic_model="claude-sonnet-4-20250514",
+    agentic_max_tokens=1024,
+    agentic_temperature=0.0,
     agentic_enabled=True,                    # False = skip LLM entirely
-    agentic_fallback_to_semantic=True,       # Graceful degradation
-    agentic_temperature=0.0,                 # Deterministic boundaries
+    agentic_fallback_to_semantic=True,       # Graceful degradation if provider fails
 
     # ── Hybrid cascade ────────────────────────────────────────────────────
     hybrid_structural_first=True,
@@ -427,8 +498,8 @@ ChunkingConfig(
 
     # ── Output ────────────────────────────────────────────────────────────
     add_heading_context=True,                # Prepend "[Section: X > Y]"
-    include_overlap=True,                    # Apply overlap_tokens
-    deduplicate=True,                        # Remove exact duplicates
+    include_overlap=True,
+    deduplicate=True,
 
     # ── PDF options ───────────────────────────────────────────────────────
     pdf_ocr_fallback=True,                   # OCR for image-only pages
@@ -444,36 +515,44 @@ ChunkingConfig(
 ## Testing
 
 ```bash
-# Run all tests
+# All tests
 pytest tests/ -v
 
-# Unit tests only (no file I/O, no ML models)
+# Unit tests only (no file I/O, no ML models, no API keys)
 pytest tests/unit/ -v
 
 # Integration tests
 pytest tests/integration/ -v
 
-# With coverage report
+# Provider tests only
+pytest tests/unit/test_providers.py -v
+
+# With coverage
 pytest tests/ --cov=smartchunk --cov-report=term-missing
 
-# Skip slow tests (those requiring sentence-transformers or GPU)
-pytest tests/ -v -m "not slow and not requires_gpu and not requires_api"
+# Skip tests requiring live API keys or GPU
+pytest tests/ -v -m "not requires_api and not requires_gpu and not requires_ollama"
+
+# Run only Azure OpenAI tests (requires credentials)
+pytest tests/ -v -m "requires_azure"
 ```
 
 ### Test markers
 
 | Marker | Meaning |
 |--------|---------|
-| `slow` | Takes >10s (e.g., large document tests) |
+| `slow` | Takes >10s (large document tests) |
 | `requires_gpu` | Needs CUDA GPU |
-| `requires_api` | Needs `ANTHROPIC_API_KEY` |
+| `requires_api` | Needs any live API key |
+| `requires_anthropic` | Needs `ANTHROPIC_API_KEY` |
+| `requires_openai` | Needs `OPENAI_API_KEY` |
+| `requires_azure` | Needs Azure OpenAI credentials |
+| `requires_ollama` | Needs a running Ollama server |
 | `requires_pdf` | Needs `pdfplumber` |
 | `requires_docx` | Needs `python-docx` |
 | `requires_st` | Needs `sentence-transformers` |
 
-### Quality thresholds (CI gates)
-
-The integration tests assert minimum production-ready quality:
+### CI quality gates
 
 | Metric | Threshold |
 |--------|-----------|
@@ -489,7 +568,9 @@ The integration tests assert minimum production-ready quality:
 
 **Why three stages?** Each strategy has different cost/quality tradeoffs. Structural chunking is essentially free but misses topic shifts within sections. Semantic chunking is inexpensive but doesn't understand document semantics. Agentic chunking is the highest quality but costs API tokens. The hybrid cascade applies the cheapest strategy first and only escalates when needed.
 
-**Why not just use LLM for everything?** Cost and latency. A 50-page technical document has ~50K tokens. Sending it all to an LLM for chunking decisions would be expensive and slow. The hybrid approach typically sends only 10–20% of content to the LLM (the ambiguous passages).
+**Why multiple providers?** Enterprise teams often can't send data to third-party APIs. Azure OpenAI runs in your own tenant. Ollama runs entirely on-premises. The provider abstraction lets you swap backends with one config change — and add your own in minutes.
+
+**Why not just use LLM for everything?** Cost and latency. A 50-page technical document has ~50K tokens. Sending it all to an LLM for chunking decisions would be expensive and slow. The hybrid approach typically invokes the LLM on only 10–20% of content (the ambiguous passages).
 
 **Why carry bounding boxes?** For citation and hallucination detection in RAG. When a retrieved chunk is used to answer a question, you can highlight the exact paragraph on the original PDF page.
 
@@ -503,31 +584,39 @@ The integration tests assert minimum production-ready quality:
 smartchunk/
 ├── smartchunk/
 │   ├── __init__.py             # Public API surface
-│   ├── models.py               # Core dataclasses (Chunk, Document, ChunkingConfig, ...)
+│   ├── models.py               # Core dataclasses (Chunk, Document, ChunkingConfig, …)
 │   ├── pipeline.py             # ChunkingPipeline orchestrator
+│   ├── evaluation.py           # Quality measurement framework
 │   ├── parsers/
 │   │   ├── pdf_parser.py       # pdfplumber-based PDF → TextBlocks
 │   │   └── docx_parser.py      # python-docx-based DOCX → TextBlocks
 │   ├── chunkers/
 │   │   ├── structural.py       # Heading-aware chunker
 │   │   ├── semantic.py         # Embedding-based chunker
-│   │   ├── agentic.py          # LLM-powered chunker (Claude)
+│   │   ├── agentic.py          # Provider-agnostic LLM-powered chunker
 │   │   └── hybrid.py           # Three-stage cascade
-│   ├── utils/
-│   │   └── token_counter.py    # tiktoken wrapper with char fallback
-│   └── evaluation.py           # Quality measurement framework
+│   ├── providers/
+│   │   ├── base.py             # BaseLLMProvider protocol + registry
+│   │   ├── anthropic_provider.py
+│   │   ├── openai_provider.py  # OpenAIProvider + OpenAICompatProvider
+│   │   ├── azure_openai_provider.py
+│   │   └── ollama_provider.py
+│   └── utils/
+│       └── token_counter.py    # tiktoken wrapper with char fallback
 ├── tests/
 │   ├── conftest.py             # Shared fixtures and sample documents
 │   ├── unit/
 │   │   ├── test_models.py
 │   │   ├── test_structural_chunker.py
 │   │   ├── test_semantic_chunker.py
-│   │   └── test_evaluation.py
+│   │   ├── test_evaluation.py
+│   │   └── test_providers.py   # Provider abstraction layer tests
 │   └── integration/
 │       ├── test_pipeline.py
 │       └── test_evaluation_e2e.py
 ├── examples/
-│   └── usage.py               # Runnable examples for all strategies
+│   ├── usage.py                # All chunking strategies
+│   └── providers.py            # All LLM provider configurations
 ├── pyproject.toml
 └── README.md
 ```
